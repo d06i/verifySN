@@ -16,7 +16,7 @@ jobs:
       
       - name: Build src
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -DCMAKE_CXX_COMPILER=g++ -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build
   
       - name: Upload executable file

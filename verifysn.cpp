@@ -26,7 +26,7 @@ UI ui;
 
 // Measure elapsed time in function
 template <typename F>
-auto measure(const std::string& funcName, F&& func) {
+uint64_t measure(const std::string& funcName, F&& func) {
   auto start = std::chrono::high_resolution_clock::now();
   func();
   auto end  = std::chrono::high_resolution_clock::now();
@@ -41,8 +41,8 @@ std::string getHash(const fs::path& filename) {
   std::vector<uint8_t> file_hash;  
 
   if (!file.is_open()) {
-      ui.setElement(MessageTypes::warning, "ERROR", "File not found!");
-      throw std::runtime_error("Cannot open file");
+      ui.setElement(MessageTypes::warning, "ERROR", "File not found! -> " + filename.string() );
+      return {};
   }
 
   uintmax_t filesize = fs::file_size(filename); 
@@ -51,6 +51,7 @@ std::string getHash(const fs::path& filename) {
   if ( filesize == 0 )
     return "Empty file.";
 
+  // filesize < 64KB ? hash(allFile) : hash(samples)
   if (filesize <= 64 * 1024) {
       std::vector<unsigned char> temp(filesize, 0);
       file.read(reinterpret_cast<char*>(temp.data()) , filesize);
@@ -118,7 +119,7 @@ std::unordered_map<std::string, std::string>  loadHash(){
     std::ifstream hashesFile("hash.txt");
 
     if (!hashesFile.is_open())  {
-        ui.setElement(MessageTypes::warning, "ERROR", "Hash file not found!");
+        ui.setElement(MessageTypes::warning, "ERROR", "hash.txt file not found!");
         return {};
      }
   
@@ -161,13 +162,12 @@ void hashDirectory(const fs::path& path, bool saveHash = false) {
             fileCount++;
             paths.push_back(files);
         }
-            
+
     std::for_each( std::execution::par, paths.begin(), paths.end(),
         [saveHash](const auto& file) { hashFile(file, saveHash); }
         );
 
     ui.infos("Number of files: " + std::to_string(fileCount), "Empty files: " + std::to_string(emptyFileCount));
-
 }
  
 //  Compare hash of directory with parallel - experimental - 
@@ -187,7 +187,9 @@ void compDirectory(const fs::path& path) {
 }
 
 int main(int argc, const char *argv[]) {
-    
+  
+  auto l_time = 0;     
+
   try {
 
       if (argc <= 1 || std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h") {
@@ -208,6 +210,8 @@ int main(int argc, const char *argv[]) {
       else if (argc == 3 && (std::string(argv[1]) == "--save" || std::string(argv[1]) == "-s")) {
           fs::path file = argv[2];
 
+          std::cout << "Saving...\n";
+
           if (fs::is_regular_file(file)) {
               hashFile(file, false);
               ui.setElement(MessageTypes::success, "Success", "Hashes saved to hash.txt.");
@@ -222,21 +226,24 @@ int main(int argc, const char *argv[]) {
       // Compare hash of directory
       else if (argc == 3 && (std::string(argv[1]) == "--compare" || std::string(argv[1]) == "-c")) {
           fs::path file = argv[2];
+          std::cout << "Comparing...\n";
           auto time = measure("Elapsed time", [&file]() { compDirectory(file); });
+          l_time = time;
+
           if (invalidHashCount == 0)
-              ui.setElement(MessageTypes::success, "Success", "All files compared in " + std::to_string(time) + " ms." );
+              ui.setElement(MessageTypes::success, "Success", "All files compared.");
+          else
+              ui.setElement(MessageTypes::warning, "Number of invalid hashes", std::to_string(invalidHashCount));
+
+          ui.setElement(MessageTypes::success, "INFO",  std::to_string(time) + " ms.");
       }
 
       else 
           std::cout << "Command not found! \n";
-       
-    
-} catch (const std::exception &e) { 
-    ui.setElement(MessageTypes::warning, "Warning!", e.what());
+ 
+} catch (const std::exception &e) {
+    ui.setElement(MessageTypes::warning, "Warning!", e.what() );
   }
-
-    if (invalidHashCount >= 1) 
-       ui.setElement(MessageTypes::warning, "Number of invalid hashes", std::to_string(invalidHashCount));
-
+ 
   return 0;
 }

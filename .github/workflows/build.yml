@@ -1,0 +1,27 @@
+name: Build Src
+
+on:
+  push:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    runs-on: ${{matrix.os}}
+    
+    steps:
+    - uses: actions/checkout@v6
+    
+    - name: Build src
+    - run: |
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        cmake --build build
+
+    - name: Upload executable file
+    - uses: actions/upload-artifact@v6
+      with:
+        name: ${{github.event.repository.name}}-${{runner.os}}
+        path: build/${{github.event.repository.name}}*
+      

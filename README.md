@@ -3,39 +3,47 @@
 </p>
 
 # VerifySN
-   
+
  A tool for quickly verifying files. You can hash and compare dozens or even hundreds of gigabytes in seconds.
 
-  
-````
-Usage: program.exe [options] filepath.
-      --save    or -s : save hashes to hash.txt
-      --compare or -c : compare hash
 
-Example -> verifysn.exe --save "C:\gcc"
-           verifysn.exe --compare "C:\gcc"
-or you can directly list
-            verifysn.exe "C:\gcc"
+````
+Usage: program.exe [--output file] [options] filepath
+
+      --save    or -s : save hashes
+      --compare or -c : compare hashes
+      --list    or -l : list saved hashes
+      --output  or -o : custom hash file path (default: hash.txt)
+
+Examples:
+  verifysn.exe --save "gcc"
+  verifysn.exe --compare "gcc"
+  verifysn.exe --list
+  verifysn.exe "gcc"
+
+  # custom hash file
+  verifysn.exe --output hashes\gcc.txt --save "gcc"
+  verifysn.exe --output hashes\gcc.txt --compare "gcc"
 ````
 
 >[!WARNING]
 > Not guaranteed for highly secure tasks.
- 
+
 # Demo
 <p align="center">
 <img alt="demo" src="https://github.com/user-attachments/assets/7f795801-e76f-4942-aa75-6aa93a2645c3" />
 </p>
-   
+
 ## **Installation**
 
 ### Cmake (Default)
 ~~~bash
 git clone https://github.com/d06i/verifySN.git
 cd verifySN
-cmake -DCMAKE_BUILD_TYPE=Release CMakeLists.txt
-cmake --build . --config Release
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
 ~~~
 
 ## Credits
  -  https://github.com/ekpyron/xxhashct
- -  https://github.com/ArthurSonzogni/FTXUI 
+ -  https://github.com/agauniyal/rang

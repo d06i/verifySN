@@ -150,7 +150,7 @@ void compare(const fs::path& filename, const std::unordered_map<std::string, std
 
   if (it == hashmap.end()) {
       invalidHashCount++;
-      ui.setElement(MessageTypes::changed, "", filename.string());
+      ui.setElement(MessageTypes::modified, "", filename.string());
   } else if (listAllFiles)
       ui.setElement(MessageTypes::ok, "", filename.string());
 

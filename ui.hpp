@@ -8,11 +8,10 @@ const std::string_view version = "v1.2";
 
 enum MessageTypes : uint8_t {
     normal,
-    invalid,
+    modified,
     warning,
     success,
     ok,
-    changed,
     notFound
 };
 
@@ -29,17 +28,16 @@ public:
     void setElement(const MessageTypes& type, const std::string& hash, const std::string filename) const {
         switch (type) {
             case MessageTypes::normal:  printLine(rang::fg::cyan,    "HASH",    hash, filename); break;
-            case MessageTypes::invalid: printLine(rang::fg::red,     "INVALID", hash, filename); break;
+            case MessageTypes::modified: printLine(rang::fg::red,     "MODIFIED", "",  filename); break;
             case MessageTypes::warning: printLine(rang::fg::yellow,  "WARNING", "",   filename); break;
             case MessageTypes::success: printLine(rang::fg::green,   "SUCCESS", "",   filename); break;
             case MessageTypes::ok:      printLine(rang::fg::green,   "OK",      "",   filename); break;
-            case MessageTypes::changed: printLine(rang::fg::red,     "CHANGED", "",   filename); break;
             case MessageTypes::notFound:  printLine(rang::fg::red,   "NOT FOUND", "", filename); break;
         }
     }
 
     void usage() const {
-        std::cout << rang::fg::yellow << "VerifySN " << version << rang::style::reset << " by d06i\n"
+        std::cout << rang::fg::yellow << "VerifySN " << version << rang::style::reset << " by d06i & nerdn\n"
                   << "Usage: program.exe [--output file] [options] filepath\n"
                   << "  --save    or -s : save hashes\n"
                   << "  --compare or -c : compare hashes\n"

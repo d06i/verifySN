@@ -6,8 +6,7 @@
 #include <vector>
 #include <chrono>
 #include <algorithm>
-#include <unordered_set>
-#include <future>
+#include <unordered_map>
 #include <format>
 #include <execution>
 
@@ -15,6 +14,8 @@
 #include "ui.hpp"
 
 namespace fs = std::filesystem;
+
+using HashMap = std::unordered_map<std::string, std::string>;
 
 // You can change file part numbers. But hash also changes.
 constexpr uint64_t max_part_number    = 16;
@@ -26,7 +27,7 @@ bool listAllFiles = false;
 
 UI ui;
 
-// Hash file path — overridable via --output
+// Hash file path
 fs::path hashFilePath = "hash.txt";
 
 // Measure elapsed time in function
@@ -49,7 +50,6 @@ std::string getHash(const fs::path& filename) {
 
   uintmax_t filesize = fs::file_size(filename);
 
-  // Reusable buffer — avoids per-chunk heap allocations
   std::vector<uint8_t> file_hash;
 
   // filesize < 64KB ? hash(allFile) : hash(samples)
@@ -69,7 +69,7 @@ std::string getHash(const fs::path& filename) {
         file.read(reinterpret_cast<char*>(file_hash.data() + i * part_size), read_size);
     }
 
-    // Always read the last part_size bytes to catch end-of-file modifications
+    // Always read the last part_size bytes to catch EOF modifications
     file.seekg(filesize - std::min(part_size, filesize));
     file.read(reinterpret_cast<char*>(file_hash.data() + max_part_number * part_size), std::min(part_size, filesize));
   }
@@ -79,25 +79,15 @@ std::string getHash(const fs::path& filename) {
   return std::format("{:016X}", hash);
 }
 
-// Write lines to hashFilePath atomically via temp file + rename
-static void flushHashLines(const std::vector<std::string>& lines) {
-    fs::path tmp = fs::path(hashFilePath).string() + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::app);
-        if (!out.is_open()) {
-            ui.setElement(MessageTypes::warning, "ERROR", "Failed to write " + tmp.string());
-            return;
-        }
-        for (const auto& l : lines)
-            out << l;
-    }
-    fs::rename(tmp, hashFilePath);
-}
-
 // Get hash and add to file
 void hashFile(const fs::path& filename, bool save = false) {
 
-  auto hash = getHash(filename);
+  std::string hash;
+  try { hash = getHash(filename); }
+  catch (const std::exception& e) {
+      ui.setElement(MessageTypes::bad, "ERROR", e.what());
+      return;
+  }
 
   if (save) {
       static std::mutex file_mtx;
@@ -106,27 +96,27 @@ void hashFile(const fs::path& filename, bool save = false) {
       std::ofstream hashes(hashFilePath, std::ios::app);
 
       if (!hashes.is_open()) {
-          ui.setElement(MessageTypes::warning, "ERROR", "Failed to open " + hashFilePath.string());
+          ui.setElement(MessageTypes::bad, "ERROR", "Failed to open " + hashFilePath.string());
           return;
       }
 
       hashes << hash << " " << filename.string() << "\n";
   }
   else {
-      ui.setElement(MessageTypes::normal, hash, filename.string());
+      ui.setElement(MessageTypes::info, "HASH", hash, filename.string());
   }
 
 }
 
 // Get calculated hashes from hashFilePath to memory.
-std::unordered_map<std::string, std::string> loadHash() {
+HashMap loadHash() {
 
-    std::unordered_map<std::string, std::string> hashmap{};
+    HashMap hashmap{};
 
     std::ifstream hashesFile(hashFilePath);
 
     if (!hashesFile.is_open()) {
-        ui.setElement(MessageTypes::warning, "ERROR", hashFilePath.string() + " not found!");
+        ui.setElement(MessageTypes::bad, "ERROR", hashFilePath.string() + " not found!");
         return {};
     }
 
@@ -142,17 +132,23 @@ std::unordered_map<std::string, std::string> loadHash() {
     return hashmap;
 }
 
-void compare(const fs::path& filename, const std::unordered_map<std::string, std::string>& hashmap) {
+void compare(const fs::path& filename, const HashMap& hashmap) {
 
-  const auto hash = getHash(filename);
+  std::string hash;
+  try { hash = getHash(filename); }
+  catch (const std::exception& e) {
+      invalidHashCount++;
+      ui.setElement(MessageTypes::bad, "ERROR", e.what());
+      return;
+  }
 
   auto it = hashmap.find(hash);
 
   if (it == hashmap.end()) {
       invalidHashCount++;
-      ui.setElement(MessageTypes::modified, "", filename.string());
+      ui.setElement(MessageTypes::bad, "MODIFIED", filename.string());
   } else if (listAllFiles)
-      ui.setElement(MessageTypes::ok, "", filename.string());
+      ui.setElement(MessageTypes::good, "OK", filename.string());
 
 }
 
@@ -174,7 +170,7 @@ void hashDirectory(const fs::path& path, bool saveHash = false) {
     ui.infos("Number of files: " + std::to_string(fileCount));
 }
 
-//  Compare hash of directory with parallel - experimental -
+//  Compare hash of directory with parallel
 void compDirectory(const fs::path& path) {
 
     const auto hashmap = loadHash();
@@ -192,7 +188,7 @@ void compDirectory(const fs::path& path) {
     for (const auto& [hash, savedPath] : hashmap) {
         if (!fs::exists(savedPath)) {
             invalidHashCount++;
-            ui.setElement(MessageTypes::notFound, "", savedPath);
+            ui.setElement(MessageTypes::bad, "NOT FOUND", savedPath);
         }
     }
 
@@ -202,14 +198,14 @@ void compDirectory(const fs::path& path) {
 void listHashes() {
 
     if (!fs::exists(hashFilePath)) {
-        ui.setElement(MessageTypes::warning, "ERROR", hashFilePath.string() + " not found!");
+        ui.setElement(MessageTypes::bad, "ERROR", hashFilePath.string() + " not found!");
         return;
     }
 
     std::ifstream hashesFile(hashFilePath);
 
     if (!hashesFile.is_open()) {
-        ui.setElement(MessageTypes::warning, "ERROR", "Failed to open " + hashFilePath.string());
+        ui.setElement(MessageTypes::bad, "ERROR", "Failed to open " + hashFilePath.string());
         return;
     }
 
@@ -219,7 +215,7 @@ void listHashes() {
         std::string hash, filename;
         ss >> hash;
         std::getline(ss >> std::ws, filename);
-        ui.setElement(MessageTypes::normal, hash, filename);
+        ui.setElement(MessageTypes::info, "HASH", hash, filename);
     }
 }
 
@@ -259,7 +255,7 @@ int main(int argc, const char *argv[]) {
           else if (fs::is_directory(file))
               hashDirectory(file, false);
           else
-              ui.setElement(MessageTypes::warning, "ERROR", "Not found: " + file.string());
+              ui.setElement(MessageTypes::bad, "ERROR", "Not found: " + file.string());
       }
 
       // Save hash
@@ -267,17 +263,18 @@ int main(int argc, const char *argv[]) {
           fs::path file = args[1];
 
           if (!fs::exists(file))
-              ui.setElement(MessageTypes::warning, "ERROR", "Not found: " + file.string());
+              ui.setElement(MessageTypes::bad, "ERROR", "Not found: " + file.string());
           else {
               std::cout << "Saving...\n";
+              { std::ofstream clear(hashFilePath); }
 
               if (fs::is_regular_file(file)) {
                   hashFile(file, true);
-                  ui.setElement(MessageTypes::success, "", "Hashes saved to " + hashFilePath.string() + ".");
+                  ui.setElement(MessageTypes::good, "SUCCESS", "Hashes saved to " + hashFilePath.string() + ".");
               }
               else if (fs::is_directory(file)) {
                   auto time = measure("Elapsed time", [&file]() { hashDirectory(file, true); });
-                  ui.setElement(MessageTypes::success, "", "Hashes saved to " + hashFilePath.string() + " in " + std::to_string(time) + " ms.");
+                  ui.setElement(MessageTypes::good, "SUCCESS", "Hashes saved to " + hashFilePath.string() + " in " + std::to_string(time) + " ms.");
               }
           }
       }
@@ -287,9 +284,9 @@ int main(int argc, const char *argv[]) {
           fs::path file = args[1];
 
           if (!fs::exists(hashFilePath))
-              ui.setElement(MessageTypes::warning, "ERROR", hashFilePath.string() + " not found!");
+              ui.setElement(MessageTypes::bad, "ERROR", hashFilePath.string() + " not found!");
           else if (!fs::exists(file))
-              ui.setElement(MessageTypes::warning, "ERROR", "Not found: " + file.string());
+              ui.setElement(MessageTypes::bad, "ERROR", "Not found: " + file.string());
 
           else {
               std::cout << "Comparing...\n";
@@ -297,9 +294,9 @@ int main(int argc, const char *argv[]) {
               l_time = time;
 
               if (invalidHashCount == 0)
-                  ui.setElement(MessageTypes::success, "", "All files compared in " + std::to_string(time) + " ms.");
+                  ui.setElement(MessageTypes::good, "SUCCESS", "All files compared in " + std::to_string(time) + " ms.");
               else
-                  ui.setElement(MessageTypes::warning, "", std::to_string(invalidHashCount) + " invalid hashes in " + std::to_string(time) + " ms.");
+                  ui.setElement(MessageTypes::bad, "WARNING", std::to_string(invalidHashCount) + " invalid hashes in " + std::to_string(time) + " ms.");
           }
       }
 
@@ -307,7 +304,7 @@ int main(int argc, const char *argv[]) {
           std::cout << "Command not found! \n";
 
   } catch (const std::exception &e) {
-      ui.setElement(MessageTypes::warning, "Warning!", e.what());
+      ui.setElement(MessageTypes::bad, "Warning!", e.what());
   }
 
   return 0;

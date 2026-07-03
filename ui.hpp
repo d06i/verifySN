@@ -4,40 +4,33 @@
 #include <string>
 #include "rang.hpp"
 
-const std::string_view version = "v1.2";
+const std::string_view version = "v1.2.1";
 
-enum MessageTypes : uint8_t {
-    normal,
-    modified,
-    warning,
-    success,
-    ok,
-    notFound
-};
+enum MessageTypes : uint8_t { info, good, bad };  // cyan / green / red
 
 class UI {
 private:
     mutable std::mutex ui_mtx;
-    void printLine(rang::fg color, const std::string& tag, const std::string& a, const std::string& b) const {
-        std::lock_guard<std::mutex> lock(ui_mtx);
-        std::cout << color << "[" << tag << "] " << rang::style::reset
-                  << a << "  " << b << "\n";
-    }
 
 public:
-    void setElement(const MessageTypes& type, const std::string& hash, const std::string filename) const {
+    void setElement(MessageTypes type, const std::string& tag, const std::string& message, const std::string& detail = "") const {
+        rang::fg color;
         switch (type) {
-            case MessageTypes::normal:  printLine(rang::fg::cyan,    "HASH",    hash, filename); break;
-            case MessageTypes::modified: printLine(rang::fg::red,     "MODIFIED", "",  filename); break;
-            case MessageTypes::warning: printLine(rang::fg::yellow,  "WARNING", "",   filename); break;
-            case MessageTypes::success: printLine(rang::fg::green,   "SUCCESS", "",   filename); break;
-            case MessageTypes::ok:      printLine(rang::fg::green,   "OK",      "",   filename); break;
-            case MessageTypes::notFound:  printLine(rang::fg::red,   "NOT FOUND", "", filename); break;
+            case MessageTypes::good: color = rang::fg::green; break;
+            case MessageTypes::bad:  color = rang::fg::red;   break;
+            default:                 color = rang::fg::cyan;  break;
         }
+
+        std::lock_guard<std::mutex> lock(ui_mtx);
+        std::cout << color << "[" << tag << "] " << rang::style::reset << message;
+
+        if (!detail.empty()) std::cout << "  " << detail;
+
+        std::cout << "\n";
     }
 
     void usage() const {
-        std::cout << rang::fg::yellow << "VerifySN " << version << rang::style::reset << " by d06i & nerdn\n"
+        std::cout << rang::fg::yellow << "VerifySN " << version << rang::style::reset << " by d06i\n"
                   << "Usage: program.exe [--output file] [options] filepath\n"
                   << "  --save    or -s : save hashes\n"
                   << "  --compare or -c : compare hashes\n"
@@ -48,7 +41,6 @@ public:
 
     void infos(const std::string& str1) const {
         std::lock_guard<std::mutex> lock(ui_mtx);
-        std::cout << rang::fg::blue << "[INFO] " << rang::style::reset
-                  << str1 << "\n";
+        std::cout << rang::fg::blue << "[INFO] " << rang::style::reset << str1 << "\n";
     }
 };

@@ -3,9 +3,9 @@
 
 A tool for quickly verifying files. You can hash and compare dozens or even hundreds of gigabytes in seconds.
 
-VerifySN works by sampling small chunks (16 samples × 4 KB) from each file rather than reading it entirely. This makes verification extremely fast — thousands of files in seconds. Files smaller than 64 KB are always read in full.
+VerifySN works by sampling small chunks (16 samples × 4 KB) from each file rather than reading it entirely. This makes verification extremely fast. Files smaller than 64 KB are always read in full.
 
-However, since only portions of larger files are checked, modifications in unsampled regions may go undetected. **Not recommended for critical or sensitive data where byte-perfect integrity is required.**
+However since only portions of larger files are checked, modifications in unsampled regions may go undetected. **Not recommended for critical or sensitive data where byte-perfect integrity is required.**
 
 **Good use cases:**
 - Game files / mod verification
@@ -65,10 +65,9 @@ CCB3E72B8835B9CA Battlefield 1\Core\imageformats\qico4.dll
 git clone https://github.com/d06i/verifySN.git
 cd verifySN
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
+cmake --build build
 ~~~
 
 ## Credits
-- Special thanks to ***nerdn***
 - [xxhashct](https://github.com/ekpyron/xxhashct)
 - [rang](https://github.com/agauniyal/rang)

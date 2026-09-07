@@ -5,13 +5,12 @@ A tool for quickly verifying files. You can hash and compare dozens or even hund
 
 VerifySN works by sampling small chunks (16 samples × 4 KB) from each file rather than reading it entirely. This makes verification extremely fast. Files smaller than 64 KB are always read in full.
 
-However since only portions of larger files are checked, modifications in unsampled regions may go undetected. **Not recommended for critical or sensitive data where byte-perfect integrity is required.**
+> [!WARNING]
+> However since only partition of larger files are checked, modifications in unsampled regions may go undetected. **Not recommended for critical or sensitive data is required.**
 
 **Good use cases:**
 - Game files / mod verification
-- Large media libraries (videos, images)
-- Software distributions and installers
-- Build output validation
+- Large media libraries (videos)
 
 ## Usage
 

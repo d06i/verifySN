@@ -9,21 +9,24 @@
 #include <unordered_map>
 #include <format>
 #include <execution>
+#include <optional>
+#include <charconv>
 
-#include "xxh64.hpp"
+#define XXH_INLINE_ALL
+#include "xxhash.h"
+
 #include "ui.hpp"
 
 namespace fs = std::filesystem;
 
-using HashMap = std::unordered_map<std::string, std::string>;
+using HashMap = std::unordered_map<std::string, uint64_t>;
 
 // You can change file part numbers. But hash also changes.
-constexpr uint64_t max_part_number    = 16;
-constexpr uint64_t part_size          = 4 * 1024;
+constexpr uint64_t max_part_number     = 16;
+constexpr uint64_t part_size           = 4 * 1024;
 constexpr uint64_t full_hash_threshold = 64 * 1024;
 
-std::atomic<uint64_t> invalidHashCount = 0, fileCount = 0;
-bool listAllFiles = false;
+std::atomic<uint64_t> g_invalidHashCount = 0, g_fileCount = 0;
 
 UI ui;
 
@@ -40,72 +43,96 @@ uint64_t measure(const std::string& funcName, F&& func) {
   return time;
 }
 
+std::string toHex( uint64_t hash ){
+    return std::format("{:016X}", hash);
+}
+
+std::optional<uint64_t> fromHex ( std::string_view hex ){
+    if (hex.empty())
+        return std::nullopt;
+
+    uint64_t val = 0;
+    auto [ ptr, ec ] = std::from_chars( hex.data() , hex.data() + hex.size(), val, 16 );
+
+    if ( ec != std::errc() || ptr != hex.data() + hex.size() )
+        return std::nullopt;
+
+    return val;
+}
+
 //  Get hash of file.
-std::string getHash(const fs::path& filename) {
+uint64_t getHash(const fs::path &filename)
+{
 
-  std::ifstream file(filename, std::ios::binary);
+    std::ifstream file(filename, std::ios::binary);
 
-  if (!file.is_open())
-      throw std::runtime_error("Cannot open file: " + filename.string());
+    if (!file.is_open())
+        throw std::runtime_error("Cannot open file: " + filename.string());
 
-  uintmax_t filesize = fs::file_size(filename);
+    uintmax_t filesize = fs::file_size(filename);
 
-  std::vector<uint8_t> file_hash;
+    std::vector<uint8_t> file_hash;
 
-  // filesize < 64KB ? hash(allFile) : hash(samples)
-  if (filesize <= full_hash_threshold) {
-      file_hash.resize(filesize);
-      file.read(reinterpret_cast<char*>(file_hash.data()), filesize);
-  } else {
+    // filesize < 64KB ? hash(allFile) : hash(samples)
+    if (filesize <= full_hash_threshold) {
+        file_hash.resize(filesize);
+        file.read(reinterpret_cast<char *>(file_hash.data()), filesize);
+    }
+    else {
 
-    uint64_t interval = filesize / max_part_number;
-    file_hash.resize(part_size * (max_part_number + 1), 0);
+        uint64_t interval = filesize / max_part_number;
+        file_hash.resize(part_size * (max_part_number + 1), 0);
 
-    for (size_t i = 0; i < max_part_number; i++) {
-        uint64_t curr_offset = i * interval;
-        file.seekg(curr_offset);
+        for (size_t i = 0; i < max_part_number; i++) {
+            uint64_t curr_offset = i * interval;
+            file.seekg(curr_offset);
 
-        uint64_t read_size = std::min(part_size, filesize - curr_offset);
-        file.read(reinterpret_cast<char*>(file_hash.data() + i * part_size), read_size);
+            uint64_t read_size = std::min(part_size, filesize - curr_offset);
+            file.read(reinterpret_cast<char *>(file_hash.data() + i * part_size), read_size);
+        }
+
+        // Always read the last part_size bytes to catch EOF modifications
+        file.seekg(filesize - std::min(part_size, filesize));
+        file.read(reinterpret_cast<char *>(file_hash.data() + max_part_number * part_size), std::min(part_size, filesize));
     }
 
-    // Always read the last part_size bytes to catch EOF modifications
-    file.seekg(filesize - std::min(part_size, filesize));
-    file.read(reinterpret_cast<char*>(file_hash.data() + max_part_number * part_size), std::min(part_size, filesize));
-  }
-  file.close();
+    file.close();
 
-  const uint64_t hash = xxh64::hash(reinterpret_cast<const char*>(file_hash.data()), file_hash.size(), filesize);
-  return std::format("{:016X}", hash);
+    return XXH3_64bits_withSeed(file_hash.data(), file_hash.size(), filesize);
 }
 
 // Get hash and add to file
-void hashFile(const fs::path& filename, bool save = false) {
+void hashFile(const fs::path &filename, bool save = false)
+{
 
-  std::string hash;
-  try { hash = getHash(filename); }
-  catch (const std::exception& e) {
-      ui.setElement(MessageTypes::bad, "ERROR", e.what());
-      return;
-  }
+    uint64_t hash = 0;
+    try {
+        hash = getHash(filename);
+    }
+    catch (const std::exception &e) {
+        ui.setElement(MessageTypes::bad, "ERROR", e.what());
+        return;
+    }
 
-  if (save) {
-      static std::mutex file_mtx;
-      std::lock_guard<std::mutex> lock(file_mtx);
+    if (save)
+    {
+        static std::mutex file_mtx;
+        std::lock_guard<std::mutex> lock(file_mtx);
 
-      std::ofstream hashes(hashFilePath, std::ios::app);
+        std::ofstream hashes(hashFilePath, std::ios::app);
 
-      if (!hashes.is_open()) {
-          ui.setElement(MessageTypes::bad, "ERROR", "Failed to open " + hashFilePath.string());
-          return;
-      }
+        if (!hashes.is_open())
+        {
+            ui.setElement(MessageTypes::bad, "ERROR", "Failed to open " + hashFilePath.string());
+            return;
+        }
 
-      hashes << hash << " " << filename.string() << "\n";
-  }
-  else {
-      ui.setElement(MessageTypes::info, "HASH", hash, filename.string());
-  }
-
+        hashes << toHex(hash) << " " << filename.string() << "\n";
+    }
+    else
+    {
+        ui.setElement(MessageTypes::info, "HASH", toHex(hash), filename.string());
+    }
 }
 
 // Get calculated hashes from hashFilePath to memory.
@@ -126,30 +153,45 @@ HashMap loadHash() {
         std::istringstream ss(line);
         ss >> tempHash;
         std::getline(ss >> std::ws, tempFilename);
-        hashmap[tempHash] = tempFilename;
+
+        if ( auto hex = fromHex(tempHash) )
+            hashmap[tempFilename] = *hex;
+        else
+            ui.setElement(MessageTypes::bad, "ERROR", "Invalid hash in file: " + tempHash);
     }
 
     return hashmap;
 }
 
-void compare(const fs::path& filename, const HashMap& hashmap) {
+void compare(const fs::path &filename, const HashMap &hashmap, bool listAll = false)
+{
 
-  std::string hash;
-  try { hash = getHash(filename); }
-  catch (const std::exception& e) {
-      invalidHashCount++;
-      ui.setElement(MessageTypes::bad, "ERROR", e.what());
-      return;
-  }
+    uint64_t hash = 0;
+    try
+    {
+        hash = getHash(filename);
+    }
+    catch (const std::exception &e)
+    {
+        g_invalidHashCount++;
+        ui.setElement(MessageTypes::bad, "ERROR", e.what());
+        return;
+    }
 
-  auto it = hashmap.find(hash);
+    auto it = hashmap.find(filename.string());
 
-  if (it == hashmap.end()) {
-      invalidHashCount++;
-      ui.setElement(MessageTypes::bad, "MODIFIED", filename.string());
-  } else if (listAllFiles)
-      ui.setElement(MessageTypes::good, "OK", filename.string());
-
+    if (it == hashmap.end())
+    {
+        g_invalidHashCount++;
+        ui.setElement(MessageTypes::bad, "EXTRA", filename.string());
+    }
+    else if (it->second != hash)
+    {
+        g_invalidHashCount++;
+        ui.setElement(MessageTypes::bad, "MODIFIED", filename.string());
+    }
+    else if (listAll)
+        ui.setElement(MessageTypes::good, "OK", filename.string());
 }
 
 // Get hash of directory.
@@ -159,7 +201,7 @@ void hashDirectory(const fs::path& path, bool saveHash = false) {
 
     for (const auto& files : fs::recursive_directory_iterator(path))
         if (files.is_regular_file()) {
-            fileCount++;
+            g_fileCount++;
             paths.push_back(files);
         }
 
@@ -167,31 +209,35 @@ void hashDirectory(const fs::path& path, bool saveHash = false) {
         [saveHash](const auto& file) { hashFile(file, saveHash); }
     );
 
-    ui.infos("Number of files: " + std::to_string(fileCount));
+    ui.infos("Number of files: " + std::to_string(g_fileCount));
 }
 
 //  Compare hash of directory with parallel
-void compDirectory(const fs::path& path) {
+void compDirectory(const fs::path &path, bool listAll = false)
+{
 
     const auto hashmap = loadHash();
     std::vector<fs::path> paths;
 
-    for (const auto& files : fs::recursive_directory_iterator(path))
+    for (const auto &files : fs::recursive_directory_iterator(path))
         if (files.is_regular_file())
             paths.push_back(files);
 
     std::for_each(std::execution::par, paths.begin(), paths.end(),
-        [hashmap](const auto& file) { compare(file, hashmap); }
-    );
+            [&hashmap, listAll] (const auto &file){
+                compare(file, hashmap, listAll);
+            }
+        );
 
     // Check for files saved in hash.txt that no longer exist on disk
-    for (const auto& [hash, savedPath] : hashmap) {
-        if (!fs::exists(savedPath)) {
-            invalidHashCount++;
+    for (const auto &[savedPath, hash] : hashmap)
+    {
+        if (!fs::exists(savedPath))
+        {
+            g_invalidHashCount++;
             ui.setElement(MessageTypes::bad, "NOT FOUND", savedPath);
         }
     }
-
 }
 
 // List saved hashes from hashFilePath
@@ -222,6 +268,7 @@ void listHashes() {
 int main(int argc, const char *argv[]) {
 
   auto l_time = 0;
+  bool listAllFiles = false;
 
   try {
 
@@ -290,13 +337,13 @@ int main(int argc, const char *argv[]) {
 
           else {
               std::cout << "Comparing...\n";
-              auto time = measure("Elapsed time", [&file]() { compDirectory(file); });
+              auto time = measure("Elapsed time", [&file, listAllFiles]() { compDirectory(file, listAllFiles ); });
               l_time = time;
 
-              if (invalidHashCount == 0)
+              if (g_invalidHashCount == 0)
                   ui.setElement(MessageTypes::good, "SUCCESS", "All files compared in " + std::to_string(time) + " ms.");
               else
-                  ui.setElement(MessageTypes::bad, "WARNING", std::to_string(invalidHashCount) + " invalid hashes in " + std::to_string(time) + " ms.");
+                  ui.setElement(MessageTypes::bad, "WARNING", std::to_string(g_invalidHashCount) + " invalid hashes in " + std::to_string(time) + " ms.");
           }
       }
 

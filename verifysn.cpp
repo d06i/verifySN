@@ -1,24 +1,26 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <execution>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iostream>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #define XXH_INLINE_ALL
-#include "ui.hpp"
 #include "xxhash.h"
+
+#include "BS_thread_pool.hpp"
+
+#include "ui.hpp"
 
 namespace fs = std::filesystem;
 
-using HashMap = std::unordered_map<std::string, uint64_t>;
+using HashMap    = std::unordered_map<std::string, uint64_t>;
+using ByteBuffer = std::vector<uint8_t>;
 
 // You can change file part numbers. But hash also changes.
 constexpr uint64_t max_part_number = 16;
@@ -30,6 +32,8 @@ std::atomic<uint64_t> g_invalidHashCount = 0, g_fileCount = 0;
 struct Options {
   fs::path hashFile = "hash.txt";
   bool listAll = false;
+  bool save = false;
+  uint32_t thread =  std::clamp( std::thread::hardware_concurrency(), 1u, 8u );
 };
 
 UI ui;
@@ -40,21 +44,23 @@ uint64_t measure(const std::string& funcName, F&& func) {
   auto start = std::chrono::high_resolution_clock::now();
   func();
   auto end = std::chrono::high_resolution_clock::now();
-  auto time = std::chrono::duration_cast<std::chrono::milliseconds>(end - start)
-                  .count();
+  auto time = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
   return time;
 }
 
-std::string toHex(uint64_t hash) { return std::format("{:016X}", hash); }
+std::string toHex(uint64_t hash) {
+  return std::format("{:016X}", hash);
+}
 
 std::optional<uint64_t> fromHex(std::string_view hex) {
-  if (hex.empty()) return std::nullopt;
+  if (hex.empty())
+    return std::nullopt;
 
   uint64_t val = 0;
-  auto [ptr, ec] =
-      std::from_chars(hex.data(), hex.data() + hex.size(), val, 16);
+  auto [ptr, ec] = std::from_chars(hex.data(), hex.data() + hex.size(), val, 16);
 
-  if (ec != std::errc() || ptr != hex.data() + hex.size()) return std::nullopt;
+  if (ec != std::errc() || ptr != hex.data() + hex.size())
+    return std::nullopt;
 
   return val;
 }
@@ -72,7 +78,7 @@ fs::path utf8ToPath(std::string_view str) {
 }
 
 //  Get hash of file.
-uint64_t getHash(const fs::path& filename) {
+uint64_t getHash(const fs::path& filename, ByteBuffer& buffer) {
   std::ifstream file(filename, std::ios::binary);
 
   if (!file.is_open())
@@ -80,52 +86,47 @@ uint64_t getHash(const fs::path& filename) {
 
   uintmax_t filesize = fs::file_size(filename);
 
-  std::vector<uint8_t> file_hash;
-
   // filesize < 64KB ? hash(allFile) : hash(samples)
   if (filesize <= full_hash_threshold) {
-    file_hash.resize(filesize);
-    file.read(reinterpret_cast<char*>(file_hash.data()), filesize);
+    buffer.resize(filesize);
+    file.read(reinterpret_cast<char*>(buffer.data()), filesize);
   } else {
     uint64_t interval = filesize / max_part_number;
-    file_hash.resize(part_size * (max_part_number + 1), 0);
+    buffer.assign(part_size * (max_part_number + 1), 0);
 
     for (size_t i = 0; i < max_part_number; i++) {
       uint64_t curr_offset = i * interval;
       file.seekg(curr_offset);
 
       uint64_t read_size = std::min(part_size, filesize - curr_offset);
-      file.read(reinterpret_cast<char*>(file_hash.data() + i * part_size),
-                read_size);
+      file.read(reinterpret_cast<char*>(buffer.data() + i * part_size), read_size);
     }
 
     // Always read the last part_size bytes to catch EOF modifications
     file.seekg(filesize - std::min(part_size, filesize));
     file.read(
-        reinterpret_cast<char*>(file_hash.data() + max_part_number * part_size),
+        reinterpret_cast<char*>(buffer.data() + max_part_number * part_size),
         std::min(part_size, filesize));
   }
 
   file.close();
 
-  return XXH3_64bits_withSeed(file_hash.data(), file_hash.size(), filesize);
+  return XXH3_64bits_withSeed(buffer.data(), buffer.size(), filesize);
 }
 
 // Get hash and add to file
-void hashFile(const fs::path& filename, const fs::path& relativePath, const Options& opt, bool save = false) {
+void hashFile(const fs::path& filename, const fs::path& relativePath, const Options& opt) {
   uint64_t hash = 0;
+  ByteBuffer buf;
   try {
-    hash = getHash(filename);
+    hash = getHash(filename, buf);
   } catch (const std::exception& e) {
     ui.setElement(MessageTypes::bad, "ERROR", e.what());
     return;
   }
 
-  if (save) {
-    static std::mutex file_mtx;
-    std::lock_guard<std::mutex> lock(file_mtx);
-
-    std::ofstream hashes(opt.hashFile, std::ios::app);
+  if (opt.save) {
+    std::ofstream hashes(opt.hashFile, std::ios::binary);
 
     if (!hashes.is_open()) {
       ui.setElement(MessageTypes::bad, "ERROR", std::format("Failed to open {}", pathToUtf8(opt.hashFile)));
@@ -145,17 +146,21 @@ HashMap loadHash(const fs::path& hashFile) {
   std::ifstream hashesFile(hashFile);
 
   if (!hashesFile.is_open()) {
-    ui.setElement(MessageTypes::bad, "ERROR",
-                  std::format("{} not found!", pathToUtf8(hashFile)));
+    ui.setElement(MessageTypes::bad, "ERROR", std::format("{} not found!", pathToUtf8(hashFile)));
     return {};
   }
 
-  std::string tempHash, tempFilename, line;
+  std::string line;
 
   while (std::getline(hashesFile, line)) {
-    std::istringstream ss(line);
-    ss >> tempHash;
-    std::getline(ss >> std::ws, tempFilename);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty() || line[0] == '#') continue;
+
+    size_t sp = line.find(' ');
+    if (sp == std::string::npos) continue;
+
+    std::string_view tempHash(line.data(), sp);
+    std::string tempFilename = line.substr(sp + 1);
 
     if (auto hex = fromHex(tempHash))
       hashmap[tempFilename] = *hex;
@@ -167,10 +172,10 @@ HashMap loadHash(const fs::path& hashFile) {
   return hashmap;
 }
 
-void compare(const fs::path& filename, const fs::path& rootPath, const HashMap& hashmap, const Options& opt) {
+void compare(const fs::path& filename, const fs::path& rootPath, const HashMap& hashmap, const Options& opt, ByteBuffer& buffer) {
   uint64_t hash = 0;
   try {
-    hash = getHash(filename);
+    hash = getHash(filename, buffer);
   } catch (const std::exception& e) {
     g_invalidHashCount++;
     ui.setElement(MessageTypes::bad, "ERROR", e.what());
@@ -191,7 +196,7 @@ void compare(const fs::path& filename, const fs::path& rootPath, const HashMap& 
 }
 
 // Get hash of directory.
-void hashDirectory(const fs::path& path, const Options& opt, bool saveHash = false) {
+void hashDirectory(const fs::path& path, const Options& opt) {
   std::vector<fs::path> paths;
 
   for (const auto& files : fs::recursive_directory_iterator(path)) {
@@ -206,9 +211,41 @@ void hashDirectory(const fs::path& path, const Options& opt, bool saveHash = fal
     g_fileCount++;
   }
 
-  std::for_each(
-      std::execution::par, paths.begin(), paths.end(),
-      [&path, &opt, saveHash](const auto& file) { hashFile(file, fs::relative(file, path), opt, saveHash); });
+  std::sort( paths.begin(), paths.end() );
+  std::vector<std::optional<uint64_t>> results(paths.size());
+
+  BS::thread_pool pool(opt.thread);
+  pool.detach_blocks<size_t>( 0, paths.size(), [&](size_t start, size_t end) {
+    ByteBuffer buf;
+
+    for ( size_t i = start; i < end; i++ )
+      try {
+        results[i] = getHash( paths[i], buf );
+      }
+      catch(const std::exception& e) {
+        ui.setElement( MessageTypes::bad, "ERROR", e.what() );
+      }
+
+  }
+  );
+  pool.wait();
+
+  if (opt.save) {
+    std::ofstream hashes(opt.hashFile, std::ios::binary);
+    if (!hashes.is_open()) {
+      ui.setElement(MessageTypes::bad, "ERROR", std::format("Failed to open {}", pathToUtf8(opt.hashFile)));
+      return;
+    }
+    for (size_t i = 0; i < paths.size(); ++i) {
+      if (!results[i]) continue;
+      hashes << toHex(*results[i]) << " " << pathToUtf8(fs::relative(paths[i], path)) << "\n";
+    }
+  } else {
+    for (size_t i = 0; i < paths.size(); ++i) {
+      if (!results[i]) continue;
+      ui.setElement(MessageTypes::info, "HASH", toHex(*results[i]), pathToUtf8(fs::relative(paths[i], path)));
+    }
+  }
 
   ui.infos(std::format("Number of files: {}", g_fileCount.load()));
 }
@@ -227,9 +264,16 @@ void compDirectory(const fs::path& path, const Options& opt) {
     paths.push_back(files);
   }
 
-  std::for_each(
-      std::execution::par, paths.begin(), paths.end(),
-      [&path, &hashmap, &opt](const auto& file) { compare(file, path, hashmap, opt); });
+  BS::thread_pool pool(opt.thread);
+  pool.detach_blocks<size_t>( 0, paths.size(), [&](size_t start, size_t end) {
+
+    ByteBuffer buf;
+    for ( size_t i = start; i < end; i++ )
+      compare( paths[i], path, hashmap, opt, buf );
+
+  }
+  );
+  pool.wait();
 
   // Check for files saved in hash.txt that no longer exist on disk
   for (const auto& [savedPath, hash] : hashmap) {
@@ -259,11 +303,13 @@ void listHashes(const fs::path& hashFile) {
 
   std::string line;
   while (std::getline(hashesFile, line)) {
-    std::istringstream ss(line);
-    std::string hash, filename;
-    ss >> hash;
-    std::getline(ss >> std::ws, filename);
-    ui.setElement(MessageTypes::info, "HASH", hash, filename);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty() || line[0] == '#') continue;
+
+    size_t sp = line.find(' ');
+    if (sp == std::string::npos) continue;
+
+    ui.setElement(MessageTypes::info, "HASH", line.substr(0, sp), line.substr(sp + 1));
   }
 }
 
@@ -300,7 +346,7 @@ int main(int argc, const char* argv[]) {
       if (fs::is_regular_file(file))
         hashFile(file, file.filename(), opt);
       else if (fs::is_directory(file))
-        hashDirectory(file, opt, false);
+        hashDirectory(file, opt);
       else
         ui.setElement(MessageTypes::bad, "ERROR",
                       std::format("Not found: {}", pathToUtf8(file)));
@@ -309,6 +355,7 @@ int main(int argc, const char* argv[]) {
     // Save hash
     else if (args.size() == 2 && (args[0] == "--save" || args[0] == "-s")) {
       fs::path file = utf8ToPath(args[1]);
+      opt.save = true;
 
       if (!fs::exists(file))
         ui.setElement(MessageTypes::bad, "ERROR", std::format("Not found: {}", pathToUtf8(file)));
@@ -319,12 +366,12 @@ int main(int argc, const char* argv[]) {
         }
 
         if (fs::is_regular_file(file)) {
-          hashFile(file, file.filename(), opt, true);
+          hashFile(file, file.filename(), opt);
           ui.setElement(MessageTypes::good, "SUCCESS",
                         std::format("Hashes saved to {}.", pathToUtf8(opt.hashFile)));
         } else if (fs::is_directory(file)) {
           auto time = measure("Elapsed time", [&file, &opt]() {
-            hashDirectory(file, opt, true);
+            hashDirectory(file, opt);
           });
           ui.setElement(MessageTypes::good, "SUCCESS",
                         std::format("Hashes saved to {} in {} ms.", pathToUtf8(opt.hashFile), time));

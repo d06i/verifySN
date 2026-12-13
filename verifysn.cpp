@@ -76,7 +76,7 @@ uint64_t getHash(const fs::path& filename) {
   std::ifstream file(filename, std::ios::binary);
 
   if (!file.is_open())
-    throw std::runtime_error("Cannot open file: " + pathToUtf8(filename));
+    throw std::runtime_error(std::format("Cannot open file: {}", pathToUtf8(filename)));
 
   uintmax_t filesize = fs::file_size(filename);
 
@@ -128,13 +128,13 @@ void hashFile(const fs::path& filename, const fs::path& relativePath, const Opti
     std::ofstream hashes(opt.hashFile, std::ios::app);
 
     if (!hashes.is_open()) {
-      ui.setElement(MessageTypes::bad, "ERROR", "Failed to open " + pathToUtf8(opt.hashFile));
+      ui.setElement(MessageTypes::bad, "ERROR", std::format("Failed to open {}", pathToUtf8(opt.hashFile)));
       return;
     }
 
     hashes << toHex(hash) << " " << pathToUtf8(relativePath) << "\n";
   } else {
-    ui.setElement(MessageTypes::info, "HASH", toHex(hash),  pathToUtf8(filename));
+    ui.setElement(MessageTypes::info, "HASH", toHex(hash), pathToUtf8(relativePath));
   }
 }
 
@@ -146,7 +146,7 @@ HashMap loadHash(const fs::path& hashFile) {
 
   if (!hashesFile.is_open()) {
     ui.setElement(MessageTypes::bad, "ERROR",
-                  pathToUtf8(hashFile) + " not found!");
+                  std::format("{} not found!", pathToUtf8(hashFile)));
     return {};
   }
 
@@ -161,7 +161,7 @@ HashMap loadHash(const fs::path& hashFile) {
       hashmap[tempFilename] = *hex;
     else
       ui.setElement(MessageTypes::bad, "ERROR",
-                    "Invalid hash in file: " + tempHash);
+                    std::format("Invalid hash in file: {}", tempHash));
   }
 
   return hashmap;
@@ -208,9 +208,9 @@ void hashDirectory(const fs::path& path, const Options& opt, bool saveHash = fal
 
   std::for_each(
       std::execution::par, paths.begin(), paths.end(),
-      [&opt, saveHash](const auto& file) { hashFile(file, fs::relative(file, path), opt, saveHash); });
+      [&path, &opt, saveHash](const auto& file) { hashFile(file, fs::relative(file, path), opt, saveHash); });
 
-  ui.infos("Number of files: " + std::to_string(g_fileCount));
+  ui.infos(std::format("Number of files: {}", g_fileCount.load()));
 }
 
 //  Compare hash of directory with parallel
@@ -229,7 +229,7 @@ void compDirectory(const fs::path& path, const Options& opt) {
 
   std::for_each(
       std::execution::par, paths.begin(), paths.end(),
-      [&hashmap, &opt](const auto& file) { compare(file, hashmap, opt); });
+      [&path, &hashmap, &opt](const auto& file) { compare(file, path, hashmap, opt); });
 
   // Check for files saved in hash.txt that no longer exist on disk
   for (const auto& [savedPath, hash] : hashmap) {
@@ -245,7 +245,7 @@ void compDirectory(const fs::path& path, const Options& opt) {
 void listHashes(const fs::path& hashFile) {
   if (!fs::exists(hashFile)) {
     ui.setElement(MessageTypes::bad, "ERROR",
-                  pathToUtf8(hashFile) + " not found!");
+                  std::format("{} not found!", pathToUtf8(hashFile)));
     return;
   }
 
@@ -253,7 +253,7 @@ void listHashes(const fs::path& hashFile) {
 
   if (!hashesFile.is_open()) {
     ui.setElement(MessageTypes::bad, "ERROR",
-                  "Failed to open " + pathToUtf8(hashFile));
+                  std::format("Failed to open {}", pathToUtf8(hashFile)));
     return;
   }
 
@@ -303,7 +303,7 @@ int main(int argc, const char* argv[]) {
         hashDirectory(file, opt, false);
       else
         ui.setElement(MessageTypes::bad, "ERROR",
-                      "Not found: " + pathToUtf8(file));
+                      std::format("Not found: {}", pathToUtf8(file)));
     }
 
     // Save hash
@@ -311,7 +311,7 @@ int main(int argc, const char* argv[]) {
       fs::path file = utf8ToPath(args[1]);
 
       if (!fs::exists(file))
-        ui.setElement(MessageTypes::bad, "ERROR", "Not found: " + pathToUtf8(file));
+        ui.setElement(MessageTypes::bad, "ERROR", std::format("Not found: {}", pathToUtf8(file)));
       else {
         std::cout << "Saving...\n";
         {
@@ -320,14 +320,14 @@ int main(int argc, const char* argv[]) {
 
         if (fs::is_regular_file(file)) {
           hashFile(file, file.filename(), opt, true);
-          ui.setElement(MessageTypes::good, "SUCCESS", "Hashes saved to " + pathToUtf8(opt.hashFile) + ".");
+          ui.setElement(MessageTypes::good, "SUCCESS",
+                        std::format("Hashes saved to {}.", pathToUtf8(opt.hashFile)));
         } else if (fs::is_directory(file)) {
           auto time = measure("Elapsed time", [&file, &opt]() {
             hashDirectory(file, opt, true);
           });
           ui.setElement(MessageTypes::good, "SUCCESS",
-                        "Hashes saved to " + pathToUtf8(opt.hashFile) + " in " +
-                            std::to_string(time) + " ms.");
+                        std::format("Hashes saved to {} in {} ms.", pathToUtf8(opt.hashFile), time));
         }
       }
     }
@@ -338,10 +338,10 @@ int main(int argc, const char* argv[]) {
 
       if (!fs::exists(opt.hashFile))
         ui.setElement(MessageTypes::bad, "ERROR",
-                      pathToUtf8(opt.hashFile) + " not found!");
+                      std::format("{} not found!", pathToUtf8(opt.hashFile)));
       else if (!fs::exists(file))
         ui.setElement(MessageTypes::bad, "ERROR",
-                      "Not found: " + pathToUtf8(file));
+                      std::format("Not found: {}", pathToUtf8(file)));
 
       else {
         std::cout << "Comparing...\n";
@@ -351,12 +351,11 @@ int main(int argc, const char* argv[]) {
         if (g_invalidHashCount == 0)
           ui.setElement(
               MessageTypes::good, "SUCCESS",
-              "All files compared in " + std::to_string(time) + " ms.");
+              std::format("All files compared in {} ms.", time));
         else
           ui.setElement(MessageTypes::bad, "WARNING",
-                        std::to_string(g_invalidHashCount) +
-                            " invalid hashes in " + std::to_string(time) +
-                            " ms.");
+                        std::format("{} invalid hashes in {} ms.",
+                                    g_invalidHashCount.load(), time));
       }
     }
 

@@ -38,12 +38,16 @@ public:
 
     void usage() const {
         std::cout << rang::fg::yellow << "VerifySN " << version << rang::style::reset << " by d06i\n"
-                  << "Usage: verifysn [--output file] [options] filepath\n"
-                  << "  --save     or -s  : save hashes\n"
-                  << "  --compare  or -c  : compare hashes\n"
-                  << "  --list     or -l  : list saved hashes\n"
-                  << "  --output   or -o  : custom hash file path (default: hash.txt)\n"
-                  << "  --list-all or -la : list all files during compare\n";
+                  << "Usage: verifysn [options] filepath\n"
+                  << "  --save      or -s  : save hashes\n"
+                  << "  --compare   or -c  : compare hashes\n"
+                  << "  --list      or -l  : list saved hashes\n"
+                  << "  --output    or -o  : custom hash file path (default: hash.txt)\n"
+                  << "  --list-all  or -la : list all files during compare\n"
+                  << "  --threads   or -j  : number of worker threads (default: auto, max 8)\n"
+                  << "  --parts     <N>    : number of sampled chunks per file (default: 16)\n"
+                  << "  --part-size <N>    : chunk size in bytes (default: 4096)\n"
+                  << "  --threshold <N>    : full-hash size limit in bytes (default: 65536)\n";
     }
 
     void info(const std::string_view str1) const {
